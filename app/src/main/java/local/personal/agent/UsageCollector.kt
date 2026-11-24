@@ -3,8 +3,12 @@ package local.personal.agent
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
@@ -32,6 +36,7 @@ object UsageCollector {
 
         val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
         val aggregated = mutableMapOf<Pair<String, String>, Triple<String, Long, Long>>()
+        val iconCache = mutableMapOf<String, String>()
 
         for (item in stats) {
             val pkg = item.packageName ?: continue
@@ -51,13 +56,16 @@ object UsageCollector {
 
         val arr = JSONArray()
         for ((key, value) in aggregated) {
+            val pkg = key.first
+            val iconB64 = iconCache.getOrPut(pkg) { resolveIconBase64(pm, pkg) }
             val obj = JSONObject().apply {
-                put("package_name", key.first)
+                put("package_name", pkg)
                 put("app_label", value.first)
                 put("date_str", key.second)
                 put("foreground_ms", value.second)
                 put("launch_count", if (value.second > 0) 1 else 0)
                 put("last_used_ts", value.third)
+                put("icon_b64", iconB64)
             }
             arr.put(obj)
         }
@@ -75,12 +83,28 @@ object UsageCollector {
         }
     }
 
+    private fun resolveIconBase64(pm: PackageManager, pkg: String): String {
+        return try {
+            val drawable = pm.getApplicationIcon(pkg)
+            val size = 48
+            val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            drawable.setBounds(0, 0, size, size)
+            drawable.draw(canvas)
+            val out = ByteArrayOutputStream()
+            bitmap.compress(Bitmap.CompressFormat.PNG, 85, out)
+            "data:image/png;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
     fun postJson(urlStr: String, jsonBody: String): Boolean {
         return try {
             val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = 4000
-                readTimeout = 8000
+                readTimeout = 10000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
             }
