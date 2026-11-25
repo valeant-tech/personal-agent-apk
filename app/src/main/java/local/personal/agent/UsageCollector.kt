@@ -36,7 +36,7 @@ object UsageCollector {
 
         val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
         val aggregated = mutableMapOf<Pair<String, String>, Triple<String, Long, Long>>()
-        val iconCache = mutableMapOf<String, String>()
+        val sentIcons = mutableSetOf<String>()
 
         for (item in stats) {
             val pkg = item.packageName ?: continue
@@ -57,7 +57,7 @@ object UsageCollector {
         val arr = JSONArray()
         for ((key, value) in aggregated) {
             val pkg = key.first
-            val iconB64 = iconCache.getOrPut(pkg) { resolveIconBase64(pm, pkg) }
+            val iconB64 = if (sentIcons.add(pkg)) resolveIconBase64(pm, pkg) else ""
             val obj = JSONObject().apply {
                 put("package_name", pkg)
                 put("app_label", value.first)

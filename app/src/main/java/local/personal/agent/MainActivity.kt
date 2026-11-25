@@ -19,10 +19,13 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
@@ -34,8 +37,13 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
     private lateinit var lockOverlay: LinearLayout
+    private lateinit var lockSubtext: TextView
     private var isUnlocked = false
+    private var backgroundedAtMs: Long = 0L
     private val agentUrl = "http://127.0.0.1:8000"
+    private val relockTimeoutMs = 120_000L // 2 минуты в фоне -> повторная проверка
+
+    private val pkgRegex = Regex("^[a-zA-Z0-9_.]+$")
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -43,6 +51,13 @@ class MainActivity : AppCompatActivity() {
 
         val root = FrameLayout(this).apply {
             setBackgroundColor(0xFF0B0D10.toInt())
+        }
+
+        // Корректная обработка системных панелей и клавиатуры (Android 15 edge-to-edge)
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
         }
 
         webView = WebView(this).apply {
@@ -53,6 +68,21 @@ class MainActivity : AppCompatActivity() {
             settings.allowFileAccess = false
             webChromeClient = WebChromeClient()
             webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                    view: WebView,
+                    request: WebResourceRequest
+                ): Boolean {
+                    val uri = request.url
+                    // Разрешаем внутри WebView строго локальный сервер 127.0.0.1:8000
+                    val isLocal = uri.scheme == "http" && uri.host == "127.0.0.1" && uri.port == 8000
+                    if (isLocal) return false
+                    // Любые внешние ссылки уходят в системный браузер без доступа к AndroidBridge
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, uri))
+                    } catch (_: Exception) { }
+                    return true
+                }
+
                 override fun onReceivedError(
                     view: WebView,
                     request: WebResourceRequest,
@@ -60,7 +90,7 @@ class MainActivity : AppCompatActivity() {
                 ) {
                     if (request.isForMainFrame) {
                         view.loadDataWithBaseURL(
-                            null,
+                            agentUrl,
                             offlineFallbackHtml(),
                             "text/html",
                             "UTF-8",
@@ -72,6 +102,14 @@ class MainActivity : AppCompatActivity() {
             addJavascriptInterface(AndroidBridge(), "AndroidBridge")
         }
 
+        lockSubtext = TextView(this).apply {
+            text = "Вход защищён биометрией или PIN"
+            setTextColor(0xFF8E99AB.toInt())
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setPadding(0, 16, 0, 48)
+        }
+
         lockOverlay = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -81,21 +119,15 @@ class MainActivity : AppCompatActivity() {
             addView(TextView(this@MainActivity).apply {
                 text = "Personal Agent"
                 setTextColor(0xFFF3F5F8.toInt())
-                textSize = 22f
+                textSize = 24f
                 gravity = Gravity.CENTER
             })
-            addView(TextView(this@MainActivity).apply {
-                text = "Вход защищён биометрией"
-                setTextColor(0xFF8F99A8.toInt())
-                textSize = 14f
-                gravity = Gravity.CENTER
-                setPadding(0, 16, 0, 48)
-            })
+            addView(lockSubtext)
             addView(Button(this@MainActivity).apply {
-                text = "Разблокировать отпечатком"
+                text = "Подтвердить вход"
                 setBackgroundColor(0xFF3B82F6.toInt())
                 setTextColor(Color.WHITE)
-                setPadding(40, 28, 40, 28)
+                setPadding(44, 30, 44, 30)
                 setOnClickListener { promptBiometric() }
             })
         }
@@ -104,8 +136,47 @@ class MainActivity : AppCompatActivity() {
         root.addView(lockOverlay)
         setContentView(root)
 
+        // Системная кнопка Back: сначала закрывает открытые модалки/инспектор в UI
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (!isUnlocked) {
+                    finish()
+                    return
+                }
+                webView.evaluateJavascript(
+                    "(function(){var m=document.querySelector('.modal-backdrop.open'); if(m){m.classList.remove('open'); return 'closed';} return 'none';})()"
+                ) { res ->
+                    if (res != "\"closed\"") {
+                        if (webView.canGoBack()) {
+                            webView.goBack()
+                        } else {
+                            isEnabled = false
+                            onBackPressedDispatcher.onBackPressed()
+                        }
+                    }
+                }
+            }
+        })
+
         scheduleNightlyWorker()
         promptBiometric()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (isUnlocked) {
+            backgroundedAtMs = System.currentTimeMillis()
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (isUnlocked && backgroundedAtMs > 0L && (System.currentTimeMillis() - backgroundedAtMs) > relockTimeoutMs) {
+            isUnlocked = false
+            webView.visibility = View.INVISIBLE
+            lockOverlay.visibility = View.VISIBLE
+            promptBiometric()
+        }
     }
 
     private fun promptBiometric() {
@@ -113,7 +184,8 @@ class MainActivity : AppCompatActivity() {
             BiometricManager.Authenticators.DEVICE_CREDENTIAL
         val bm = BiometricManager.from(this)
         if (bm.canAuthenticate(authenticators) != BiometricManager.BIOMETRIC_SUCCESS) {
-            unlockApp()
+            // Fail-closed: не открываем доступ, если на устройстве не настроена защита экрана
+            lockSubtext.text = "Настройте блокировку экрана (отпечаток или PIN) в Android для входа"
             return
         }
 
@@ -127,7 +199,7 @@ class MainActivity : AppCompatActivity() {
 
         val info = BiometricPrompt.PromptInfo.Builder()
             .setTitle("Personal Agent")
-            .setSubtitle("Подтвердите вход отпечатком пальца")
+            .setSubtitle("Подтвердите вход")
             .setAllowedAuthenticators(authenticators)
             .build()
 
@@ -135,12 +207,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun unlockApp() {
-        if (isUnlocked) return
+        val firstLoad = webView.url == null
         isUnlocked = true
+        backgroundedAtMs = 0L
         lockOverlay.visibility = View.GONE
         webView.visibility = View.VISIBLE
         syncUsageInBackground()
-        webView.loadUrl(agentUrl)
+        if (firstLoad) {
+            webView.loadUrl(agentUrl)
+        }
     }
 
     private fun scheduleNightlyWorker() {
@@ -148,13 +223,13 @@ class MainActivity : AppCompatActivity() {
             .setRequiresCharging(true)
             .build()
 
-        val request = PeriodicWorkRequestBuilder<NightlyWorker>(12, TimeUnit.HOURS)
+        val request = PeriodicWorkRequestBuilder<NightlyWorker>(6, TimeUnit.HOURS)
             .setConstraints(constraints)
             .build()
 
         WorkManager.getInstance(this).enqueueUniquePeriodicWork(
             "personal_agent_nightly",
-            ExistingPeriodicWorkPolicy.KEEP,
+            ExistingPeriodicWorkPolicy.UPDATE,
             request
         )
     }
@@ -173,8 +248,8 @@ class MainActivity : AppCompatActivity() {
           <style>
             body { background:#0B0D10; color:#F3F5F8; font-family:sans-serif; padding:32px 20px; text-align:center; }
             .card { background:#151921; border:1px solid rgba(255,255,255,0.08); border-radius:20px; padding:24px; margin-top:40px; }
-            button { background:#3B82F6; color:#fff; border:none; border-radius:14px; padding:14px 20px; font-size:15px; font-weight:600; width:100%; margin-top:16px; }
-            .muted { color:#8F99A8; font-size:14px; line-height:1.5; }
+            button { background:#3B82F6; color:#fff; border:none; border-radius:14px; padding:14px 20px; font-size:15px; font-weight:600; width:100%; margin-top:16px; min-height:44px; }
+            .muted { color:#8E99AB; font-size:14px; line-height:1.5; }
           </style>
         </head>
         <body>
@@ -190,6 +265,7 @@ class MainActivity : AppCompatActivity() {
     inner class AndroidBridge {
         @JavascriptInterface
         fun uninstallApp(packageName: String) {
+            if (!pkgRegex.matches(packageName)) return
             runOnUiThread {
                 val intent = Intent(Intent.ACTION_DELETE).apply {
                     data = Uri.parse("package:$packageName")
@@ -214,6 +290,7 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun openChannelSettings(packageName: String, channelId: String) {
+            if (!pkgRegex.matches(packageName)) return
             runOnUiThread {
                 val intent = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
                     putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
@@ -225,6 +302,7 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun scanMedia(path: String) {
+            if (!path.startsWith("/storage/emulated/0/") && !path.startsWith("/sdcard/")) return
             MediaScannerConnection.scanFile(applicationContext, arrayOf(path), null, null)
         }
 
