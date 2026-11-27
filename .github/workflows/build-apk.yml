@@ -23,6 +23,18 @@ jobs:
         with:
           gradle-version: 8.7
 
+      - name: Restore stable debug keystore (optional secret)
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            mkdir -p ~/.android
+            echo "$KEYSTORE_B64" | base64 -d > ~/.android/debug.keystore
+            echo "Stable debug keystore restored!"
+          else
+            echo "ANDROID_KEYSTORE_B64 not set; using ephemeral debug keystore."
+          fi
+
       - name: Build Debug APK
         run: gradle assembleDebug --no-daemon
 
