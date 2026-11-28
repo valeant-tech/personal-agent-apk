@@ -14,7 +14,11 @@ import org.json.JSONObject
 import android.view.Gravity
 import android.view.View
 import android.webkit.JavascriptInterface
+import android.Manifest
+import android.content.pm.PackageManager
+import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
+import androidx.core.app.ActivityCompat
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
@@ -85,7 +89,21 @@ class MainActivity : AppCompatActivity() {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.allowFileAccess = false
-            webChromeClient = WebChromeClient()
+            webChromeClient = object : WebChromeClient() {
+                override fun onPermissionRequest(request: PermissionRequest) {
+                    val isLocal = request.origin?.host == "127.0.0.1" || request.origin?.host == "localhost"
+                    if (!isLocal) {
+                        request.deny()
+                        return
+                    }
+                    runOnUiThread {
+                        if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                            ActivityCompat.requestPermissions(this@MainActivity, arrayOf(Manifest.permission.RECORD_AUDIO), 1001)
+                        }
+                        request.grant(request.resources)
+                    }
+                }
+            }
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(
                     view: WebView,
