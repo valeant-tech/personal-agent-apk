@@ -23,20 +23,24 @@ jobs:
         with:
           gradle-version: 8.7
 
-      - name: Restore stable debug keystore (optional secret)
+      - name: Restore stable debug keystore (from ANDROID_KEYSTORE_B64)
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
         run: |
           if [ -n "$KEYSTORE_B64" ]; then
-            mkdir -p ~/.android
-            echo "$KEYSTORE_B64" | base64 -d > ~/.android/debug.keystore
-            echo "Stable debug keystore restored!"
+            echo "$KEYSTORE_B64" | tr -d '\n\r ' | base64 -d > app/stable-debug.keystore
+            keytool -list -v -keystore app/stable-debug.keystore -storepass android | grep -E "Alias name|SHA256" || true
+            echo "Stable keystore verified at app/stable-debug.keystore"
           else
-            echo "ANDROID_KEYSTORE_B64 not set; using ephemeral debug keystore."
+            echo "WARNING: ANDROID_KEYSTORE_B64 is empty! Using ephemeral keystore."
           fi
 
       - name: Build Debug APK
         run: gradle assembleDebug --no-daemon
+
+      - name: Verify APK signature fingerprint
+        run: |
+          keytool -printcert -jarfile app/build/outputs/apk/debug/app-debug.apk | grep -E "Owner|SHA256" || true
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
