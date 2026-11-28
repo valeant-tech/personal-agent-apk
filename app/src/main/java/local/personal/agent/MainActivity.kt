@@ -7,6 +7,10 @@ import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.speech.RecognizerIntent
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import org.json.JSONObject
 import android.view.Gravity
 import android.view.View
 import android.webkit.JavascriptInterface
@@ -44,6 +48,21 @@ class MainActivity : AppCompatActivity() {
     private val relockTimeoutMs = 120_000L // 2 минуты в фоне -> повторная проверка
 
     private val pkgRegex = Regex("^[a-zA-Z0-9_.]+$")
+
+    private val voiceLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == RESULT_OK) {
+            val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+            val spoken = matches?.firstOrNull()?.trim() ?: ""
+            if (spoken.isNotEmpty()) {
+                val jsArg = JSONObject.quote(spoken)
+                webView.post {
+                    webView.evaluateJavascript("window.onNativeVoiceResult && window.onNativeVoiceResult($jsArg);", null)
+                }
+            }
+        }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -144,7 +163,7 @@ class MainActivity : AppCompatActivity() {
                     return
                 }
                 webView.evaluateJavascript(
-                    "(function(){var m=document.querySelector('.modal-backdrop.open'); if(m){m.classList.remove('open'); return 'closed';} return 'none';})()"
+                    "(function(){var m=document.querySelector('.lightbox.open, .modal-backdrop.open'); if(m){m.classList.remove('open'); return 'closed';} return 'none';})()"
                 ) { res ->
                     if (res != "\"closed\"") {
                         if (webView.canGoBack()) {
@@ -309,6 +328,22 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun syncNow() {
             syncUsageInBackground()
+        }
+
+        @JavascriptInterface
+        fun startVoiceInput() {
+            runOnUiThread {
+                try {
+                    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
+                        putExtra(RecognizerIntent.EXTRA_PROMPT, "Говори Джарвису...")
+                    }
+                    voiceLauncher.launch(intent)
+                } catch (_: Exception) {
+                    Toast.makeText(applicationContext, "Голосовой ввод не установлен на устройстве", Toast.LENGTH_SHORT).show()
+                }
+            }
         }
     }
 }
