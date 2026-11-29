@@ -3,7 +3,13 @@ package local.personal.agent
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.Color
+import android.media.MediaRecorder
 import android.media.MediaScannerConnection
+import android.webkit.ValueCallback
+import java.io.DataOutputStream
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
@@ -52,6 +58,23 @@ class MainActivity : AppCompatActivity() {
     private val relockTimeoutMs = 120_000L // 2 минуты в фоне -> повторная проверка
 
     private val pkgRegex = Regex("^[a-zA-Z0-9_.]+$")
+    private var nativeRecorder: MediaRecorder? = null
+    private var nativeRecFile: File? = null
+    private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
+
+    private val fileChooserLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val cb = fileUploadCallback
+        fileUploadCallback = null
+        if (cb == null) return@registerForActivityResult
+        if (result.resultCode == RESULT_OK) {
+            val uri = result.data?.data
+            cb.onReceiveValue(if (uri != null) arrayOf(uri) else null)
+        } else {
+            cb.onReceiveValue(null)
+        }
+    }
 
     private val voiceLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -101,6 +124,23 @@ class MainActivity : AppCompatActivity() {
                             ActivityCompat.requestPermissions(this@MainActivity, arrayOf(Manifest.permission.RECORD_AUDIO), 1001)
                         }
                         request.grant(request.resources)
+                    }
+                }
+
+                override fun onShowFileChooser(
+                    webView: WebView,
+                    filePathCallback: ValueCallback<Array<Uri>>,
+                    fileChooserParams: FileChooserParams
+                ): Boolean {
+                    fileUploadCallback?.onReceiveValue(null)
+                    fileUploadCallback = filePathCallback
+                    return try {
+                        val intent = fileChooserParams.createIntent()
+                        fileChooserLauncher.launch(intent)
+                        true
+                    } catch (_: Exception) {
+                        fileUploadCallback = null
+                        false
                     }
                 }
             }
@@ -277,6 +317,39 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun uploadMultipartAudio(endpoint: String, audioFile: File, title: String, durationSec: Int): String {
+        val boundary = "----AgentVoiceBoundary" + System.currentTimeMillis()
+        return try {
+            val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 10000
+                readTimeout = 180000
+                doOutput = true
+                setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+            }
+            DataOutputStream(conn.outputStream).use { out ->
+                if (title.isNotEmpty()) {
+                    out.writeBytes("--$boundary\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\n")
+                    out.write(title.toByteArray(Charsets.UTF_8))
+                    out.writeBytes("\r\n")
+                }
+                if (durationSec > 0) {
+                    out.writeBytes("--$boundary\r\nContent-Disposition: form-data; name=\"duration_sec\"\r\n\r\n$durationSec\r\n")
+                }
+                out.writeBytes("--$boundary\r\nContent-Disposition: form-data; name=\"audio\"; filename=\"voice.m4a\"\r\nContent-Type: audio/mp4\r\n\r\n")
+                out.write(audioFile.readBytes())
+                out.writeBytes("\r\n--$boundary--\r\n")
+                out.flush()
+            }
+            val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.bufferedReader()?.readText() ?: "{\"ok\":false,\"error\":\"Пустой ответ сервера\"}"
+            conn.disconnect()
+            body
+        } catch (e: Exception) {
+            JSONObject().put("ok", false).put("error", "Ошибка отправки аудио: ${e.message}").toString()
+        }
+    }
+
     private fun offlineFallbackHtml(): String = """
         <!DOCTYPE html>
         <html lang="ru">
@@ -346,6 +419,63 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun syncNow() {
             syncUsageInBackground()
+        }
+
+        @JavascriptInterface
+        fun startNativeAudioRec(contextName: String): Boolean {
+            if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                runOnUiThread {
+                    ActivityCompat.requestPermissions(this@MainActivity, arrayOf(Manifest.permission.RECORD_AUDIO), 1001)
+                }
+                return false
+            }
+            return try {
+                val outFile = File(cacheDir, "agent_voice_rec.m4a")
+                if (outFile.exists()) outFile.delete()
+                val rec = MediaRecorder(this@MainActivity).apply {
+                    setAudioSource(MediaRecorder.AudioSource.MIC)
+                    setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                    setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                    setAudioSamplingRate(16000)
+                    setAudioEncodingBitRate(64000)
+                    setOutputFile(outFile.absolutePath)
+                    prepare()
+                    start()
+                }
+                nativeRecorder = rec
+                nativeRecFile = outFile
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun stopNativeAudioRec(contextName: String, send: Boolean, title: String, durationSec: Int) {
+            val rec = nativeRecorder
+            val file = nativeRecFile
+            nativeRecorder = null
+            nativeRecFile = null
+            try {
+                rec?.stop()
+            } catch (_: Exception) {
+            } finally {
+                try { rec?.release() } catch (_: Exception) {}
+            }
+            if (!send || file == null || !file.exists()) {
+                file?.delete()
+                return
+            }
+            thread {
+                val endpoint = if (contextName == "meeting") "$agentUrl/api/meetings" else "$agentUrl/api/voice/transcribe"
+                val respJson = uploadMultipartAudio(endpoint, file, title, durationSec)
+                file.delete()
+                val jsArg = JSONObject.quote(respJson)
+                val ctxArg = JSONObject.quote(contextName)
+                webView.post {
+                    webView.evaluateJavascript("window.onNativeAudioDone && window.onNativeAudioDone($ctxArg, $jsArg);", null)
+                }
+            }
         }
 
         @JavascriptInterface
