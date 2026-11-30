@@ -24,6 +24,7 @@ object UsageCollector {
     fun setToken(t: String) { if (t.isNotEmpty()) cachedToken = t }
 
     fun collectAndPush(context: Context, days: Int = 30): Boolean {
+        cachedToken = AgentTokenStore.get(context)
         val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
             ?: return false
 
