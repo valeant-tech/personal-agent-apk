@@ -27,7 +27,7 @@ class NightlyWorker(
             put("batch_limit", 25000)
             put("run_ocr", true)
         }.toString()
-        val ok = UsageCollector.postJson("http://127.0.0.1:8000/api/cleaner/scan", scanPayload)
+        val ok = UsageCollector.setToken(AgentTokenStore.get(applicationContext)); UsageCollector.postJson("http://127.0.0.1:8000/api/cleaner/scan", scanPayload)
 
         return if (ok) Result.success() else Result.retry()
     }

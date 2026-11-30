@@ -20,6 +20,8 @@ import java.util.Locale
 object UsageCollector {
 
     private const val SYNC_URL = "http://127.0.0.1:8000/api/apps/sync"
+    @Volatile private var cachedToken: String = ""
+    fun setToken(t: String) { if (t.isNotEmpty()) cachedToken = t }
 
     fun collectAndPush(context: Context, days: Int = 30): Boolean {
         val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
@@ -107,6 +109,7 @@ object UsageCollector {
                 readTimeout = 10000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                if (cachedToken.isNotEmpty()) setRequestProperty("X-Agent-Token", cachedToken)
             }
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(jsonBody) }
             val ok = conn.responseCode in 200..299

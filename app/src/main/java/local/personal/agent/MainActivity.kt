@@ -326,6 +326,8 @@ class MainActivity : AppCompatActivity() {
                 readTimeout = 180000
                 doOutput = true
                 setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+                val tok = AgentTokenStore.get(this@MainActivity)
+                if (tok.isNotEmpty()) setRequestProperty("X-Agent-Token", tok)
             }
             DataOutputStream(conn.outputStream).use { out ->
                 if (title.isNotEmpty()) {
@@ -600,6 +602,11 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+
+        @JavascriptInterface
+        fun setAgentToken(token: String) {
+            AgentTokenStore.save(this@MainActivity, token)
+        }
 
         @JavascriptInterface
         fun getApkVersion(): String {

@@ -50,6 +50,8 @@ class ShareReceiverActivity : Activity() {
                 readTimeout = 5000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                val tok = AgentTokenStore.get(this@ShareReceiverActivity)
+                if (tok.isNotEmpty()) setRequestProperty("X-Agent-Token", tok)
             }
             val payload = JSONObject().apply {
                 put("title", title)

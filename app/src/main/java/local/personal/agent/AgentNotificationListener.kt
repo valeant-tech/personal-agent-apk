@@ -28,7 +28,7 @@ class AgentNotificationListener : NotificationListenerService() {
         }.toString()
 
         thread {
-            UsageCollector.postJson(ingestUrl, payload)
+            UsageCollector.setToken(AgentTokenStore.get(applicationContext)); UsageCollector.postJson(ingestUrl, payload)
         }
     }
 }
