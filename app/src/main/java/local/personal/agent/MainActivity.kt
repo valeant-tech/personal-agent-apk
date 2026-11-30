@@ -16,6 +16,8 @@ import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
+import org.json.JSONArray
 import org.json.JSONObject
 import android.view.Gravity
 import android.view.View
@@ -213,22 +215,20 @@ class MainActivity : AppCompatActivity() {
         root.addView(lockOverlay)
         setContentView(root)
 
-        // Системная кнопка Back: сначала закрывает открытые модалки/инспектор в UI
+        // Системный жест «Назад» (Android 15): закрывает лайтбокс -> меню -> модалки -> вкладки -> сворачивает
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 if (!isUnlocked) {
-                    finish()
+                    moveTaskToBack(true)
                     return
                 }
-                webView.evaluateJavascript(
-                    "(function(){var m=document.querySelector('.lightbox.open, .modal-backdrop.open'); if(m){m.classList.remove('open'); return 'closed';} return 'none';})()"
-                ) { res ->
-                    if (res != "\"closed\"") {
+                val script = "(function(){ if(typeof window.handleAndroidBack==='function'){ return window.handleAndroidBack() ? 'handled' : 'exit'; } var m=document.querySelector('.lightbox.open, #side-drawer.open, .modal-backdrop.open'); if(m){m.classList.remove('open'); return 'handled';} return 'exit'; })()"
+                webView.evaluateJavascript(script) { res ->
+                    if (res != "\"handled\"") {
                         if (webView.canGoBack()) {
                             webView.goBack()
                         } else {
-                            isEnabled = false
-                            onBackPressedDispatcher.onBackPressed()
+                            moveTaskToBack(true)
                         }
                     }
                 }
@@ -372,6 +372,128 @@ class MainActivity : AppCompatActivity() {
         </html>
     """.trimIndent()
 
+
+    private fun notifyApkUpdate(status: String, current: String = "", latest: String = "", message: String = "") {
+        val obj = JSONObject().apply {
+            put("status", status)
+            if (current.isNotEmpty()) put("current", current)
+            if (latest.isNotEmpty()) put("latest", latest)
+            if (message.isNotEmpty()) put("message", message)
+        }
+        val arg = JSONObject.quote(obj.toString())
+        webView.post {
+            webView.evaluateJavascript("window.onApkUpdateStatus && window.onApkUpdateStatus($arg);", null)
+        }
+    }
+
+    private fun compareVersions(a: String, b: String): Int {
+        val pa = a.removePrefix("v").split(".").map { it.toIntOrNull() ?: 0 }
+        val pb = b.removePrefix("v").split(".").map { it.toIntOrNull() ?: 0 }
+        val n = maxOf(pa.size, pb.size)
+        for (i in 0 until n) {
+            val va = pa.getOrElse(i) { 0 }
+            val vb = pb.getOrElse(i) { 0 }
+            if (va != vb) return va.compareTo(vb)
+        }
+        return 0
+    }
+
+    @Suppress("DEPRECATION")
+    private fun verifyApkMatchesCurrentSignature(apkFile: File): Boolean {
+        return try {
+            val curInfo = packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+            val newInfo = packageManager.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
+                ?: return false
+            val curSigs = curInfo.signingInfo?.apkContentsSigners?.map { it.toCharsString() }?.toSet() ?: emptySet()
+            val newSigs = newInfo.signingInfo?.apkContentsSigners?.map { it.toCharsString() }?.toSet() ?: emptySet()
+            curSigs.isNotEmpty() && curSigs == newSigs
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun checkAndInstallGithubRelease() {
+        val current = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "0.2.7" } catch (_: Exception) { "0.2.7" }
+        try {
+            val conn = (URL("https://api.github.com/repos/valeant-tech/personal-agent-apk/releases/latest").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15000
+                readTimeout = 15000
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("User-Agent", "PersonalAgent-APK/$current")
+            }
+            val code = conn.responseCode
+            if (code == 404) {
+                notifyApkUpdate("error", current = current, message = "Релиз ещё не опубликован или репозиторий приватный")
+                return
+            }
+            if (code !in 200..299) {
+                notifyApkUpdate("error", current = current, message = "GitHub вернул код $code")
+                return
+            }
+            val body = conn.inputStream.bufferedReader().readText()
+            val rel = JSONObject(body)
+            val latest = rel.optString("tag_name", "").removePrefix("v").trim()
+            if (latest.isEmpty() || compareVersions(latest, current) <= 0) {
+                notifyApkUpdate("up_to_date", current = current, latest = latest.ifEmpty { current })
+                return
+            }
+            val assets: JSONArray = rel.optJSONArray("assets") ?: JSONArray()
+            var dlUrl = ""
+            for (i in 0 until assets.length()) {
+                val a = assets.getJSONObject(i)
+                val name = a.optString("name", "")
+                if (name.endsWith(".apk", ignoreCase = true)) {
+                    dlUrl = a.optString("browser_download_url", "")
+                    break
+                }
+            }
+            if (dlUrl.isEmpty()) {
+                notifyApkUpdate("error", current = current, latest = latest, message = "В релизе v$latest нет .apk файла")
+                return
+            }
+            if (!packageManager.canRequestPackageInstalls()) {
+                notifyApkUpdate("need_permission", current = current, latest = latest)
+                runOnUiThread {
+                    val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))
+                    startActivity(intent)
+                }
+                return
+            }
+            notifyApkUpdate("downloading", current = current, latest = latest)
+            val updDir = File(cacheDir, "updates").apply { mkdirs() }
+            val apkFile = File(updDir, "personal-agent-v$latest.apk")
+            val dConn = (URL(dlUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 20000
+                readTimeout = 60000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "PersonalAgent-APK/$current")
+            }
+            dConn.inputStream.use { inp ->
+                apkFile.outputStream().use { out -> inp.copyTo(out) }
+            }
+            if (!apkFile.exists() || apkFile.length() < 100_000L) {
+                notifyApkUpdate("error", current = current, latest = latest, message = "Скачанный APK повреждён")
+                return
+            }
+            if (!verifyApkMatchesCurrentSignature(apkFile)) {
+                apkFile.delete()
+                notifyApkUpdate("error", current = current, latest = latest, message = "Подпись APK не совпадает с текущей — установка отменена")
+                return
+            }
+            notifyApkUpdate("installing", current = current, latest = latest)
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", apkFile)
+            runOnUiThread {
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, "application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(intent)
+            }
+        } catch (e: Exception) {
+            notifyApkUpdate("error", current = current, message = e.message ?: "Сбой сети")
+        }
+    }
+
     inner class AndroidBridge {
         @JavascriptInterface
         fun uninstallApp(packageName: String) {
@@ -475,6 +597,23 @@ class MainActivity : AppCompatActivity() {
                 webView.post {
                     webView.evaluateJavascript("window.onNativeAudioDone && window.onNativeAudioDone($ctxArg, $jsArg);", null)
                 }
+            }
+        }
+
+
+        @JavascriptInterface
+        fun getApkVersion(): String {
+            return try {
+                packageManager.getPackageInfo(packageName, 0).versionName ?: "0.2.7"
+            } catch (_: Exception) {
+                "0.2.7"
+            }
+        }
+
+        @JavascriptInterface
+        fun checkApkUpdate() {
+            thread {
+                checkAndInstallGithubRelease()
             }
         }
 

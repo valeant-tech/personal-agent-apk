@@ -1,19 +1,22 @@
-name: Build Debug APK
+name: Build & Release Debug APK
 
 on:
   push:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -47,3 +50,16 @@ jobs:
         with:
           name: personal-agent-companion-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Publish GitHub Release (for In-App Auto-Update)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VER=$(grep -oE 'versionName = "[^"]+"' app/build.gradle.kts | cut -d'"' -f2)
+          TAG="v${VER}"
+          cp app/build/outputs/apk/debug/app-debug.apk "personal-agent-${TAG}.apk"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "personal-agent-${TAG}.apk" --clobber
+          else
+            gh release create "$TAG" "personal-agent-${TAG}.apk"               --title "Personal Agent APK ${TAG}"               --notes "Автоматическая сборка APK ${TAG} со стабильной подписью (поддерживает автообновление внутри приложения)."               --latest
+          fi
