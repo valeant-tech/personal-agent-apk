@@ -39,13 +39,9 @@ jobs:
             echo "WARNING: ANDROID_KEYSTORE_B64 is empty! Using ephemeral keystore."
           fi
 
-      - name: Initialize Gradle Wrapper
-        working-directory: apk
-        run: gradle wrapper --gradle-version 8.7
-
       - name: Build Debug APK
         working-directory: apk
-        run: ./gradlew assembleDebug --no-daemon
+        run: gradle assembleDebug --no-daemon
 
       - name: Verify APK signature fingerprint
         working-directory: apk
@@ -66,7 +62,7 @@ jobs:
           TAG="v${VER}"
           cp apk/app/build/outputs/apk/debug/app-debug.apk "personal-agent-${TAG}.apk"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "personal-agent-${TAG}.apk" --clobber
+          VER=$(grep -oE 'versionName = "[^"]+"' app/build.gradle.kts | cut -d'"' -f2)
           else
             gh release create "$TAG" "personal-agent-${TAG}.apk"               --title "Personal Agent APK ${TAG}"               --notes "Автоматическая сборка APK ${TAG} со стабильной подписью (поддерживает автообновление внутри приложения)."               --latest
           fi
