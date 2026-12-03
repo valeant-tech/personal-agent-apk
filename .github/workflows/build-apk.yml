@@ -26,11 +26,25 @@ jobs:
         with:
           gradle-version: 8.7
 
+      - name: Detect project directory
+        id: proj
+        run: |
+          if [ -f apk/build.gradle.kts ]; then
+            echo "dir=apk" >> "$GITHUB_OUTPUT"
+          elif [ -f build.gradle.kts ]; then
+            echo "dir=." >> "$GITHUB_OUTPUT"
+          else
+            echo "ERROR: build.gradle.kts not found at root or apk/" >&2
+            ls -la
+            exit 1
+          fi
+
       - name: Restore stable debug keystore (from ANDROID_KEYSTORE_B64)
-        working-directory: apk
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          PROJ: ${{ steps.proj.outputs.dir }}
         run: |
+          cd "$PROJ"
           if [ -n "$KEYSTORE_B64" ]; then
             echo "$KEYSTORE_B64" | tr -d '\n\r ' | base64 -d > app/stable-debug.keystore
             keytool -list -v -keystore app/stable-debug.keystore -storepass android | grep -E "Alias name|SHA256" || true
@@ -40,29 +54,37 @@ jobs:
           fi
 
       - name: Build Debug APK
-        working-directory: apk
-        run: gradle assembleDebug --no-daemon
+        env:
+          PROJ: ${{ steps.proj.outputs.dir }}
+        run: cd "$PROJ" && gradle assembleDebug --no-daemon
 
       - name: Verify APK signature fingerprint
-        working-directory: apk
+        env:
+          PROJ: ${{ steps.proj.outputs.dir }}
         run: |
+          cd "$PROJ"
           keytool -printcert -jarfile app/build/outputs/apk/debug/app-debug.apk | grep -E "Owner|SHA256" || true
+
+      - name: Publish GitHub Release (for In-App Auto-Update)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROJ: ${{ steps.proj.outputs.dir }}
+        run: |
+          cd "$PROJ"
+          VER=$(grep -oE 'versionName = "[^"]+"' app/build.gradle.kts | cut -d'"' -f2)
+          TAG="v${VER}"
+          cp app/build/outputs/apk/debug/app-debug.apk "personal-agent-${TAG}.apk"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "personal-agent-${TAG}.apk" --clobber
+          else
+            gh release create "$TAG" "personal-agent-${TAG}.apk" \
+              --title "Personal Agent APK ${TAG}" \
+              --notes "Автоматическая сборка APK ${TAG} со стабильной подписью (поддерживает автообновление внутри приложения)." \
+              --latest
+          fi
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: personal-agent-companion-apk
-          path: apk/app/build/outputs/apk/debug/app-debug.apk
-
-      - name: Publish GitHub Release (for In-App Auto-Update)
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          VER=$(grep -oE 'versionName = "[^"]+"' apk/app/build.gradle.kts | cut -d'"' -f2)
-          TAG="v${VER}"
-          cp apk/app/build/outputs/apk/debug/app-debug.apk "personal-agent-${TAG}.apk"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-          VER=$(grep -oE 'versionName = "[^"]+"' app/build.gradle.kts | cut -d'"' -f2)
-          else
-            gh release create "$TAG" "personal-agent-${TAG}.apk"               --title "Personal Agent APK ${TAG}"               --notes "Автоматическая сборка APK ${TAG} со стабильной подписью (поддерживает автообновление внутри приложения)."               --latest
-          fi
+          path: ${{ steps.proj.outputs.dir == '.' && 'app/build/outputs/apk/debug/app-debug.apk' || format('{0}/app/build/outputs/apk/debug/app-debug.apk', steps.proj.outputs.dir) }}
