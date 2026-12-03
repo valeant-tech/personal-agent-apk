@@ -1,53 +1,68 @@
 package local.personal.agent
 
 import android.annotation.SuppressLint
-import android.content.Intent
-import android.graphics.Color
-import android.media.MediaRecorder
-import android.media.MediaScannerConnection
-import android.webkit.ValueCallback
-import java.io.DataOutputStream
-import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
+import android.app.Activity
+import android.app.usage.UsageStatsManager
+import android.content.*
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.speech.RecognizerIntent
+import android.util.Base64
+import android.util.Log
+import android.view.View
+import android.webkit.*
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.FileProvider
-import org.json.JSONArray
-import org.json.JSONObject
-import android.view.Gravity
-import android.view.View
-import android.webkit.JavascriptInterface
-import android.Manifest
-import android.content.pm.PackageManager
-import android.webkit.PermissionRequest
-import android.webkit.WebChromeClient
-import androidx.core.app.ActivityCompat
-import android.webkit.WebResourceError
-import android.webkit.WebResourceRequest
-import android.webkit.WebView
-import android.webkit.WebViewClient
-import android.widget.Button
-import android.widget.FrameLayout
-import android.widget.LinearLayout
-import android.widget.TextView
-import androidx.activity.OnBackPressedCallback
-import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AlertDialog
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.work.Constraints
-import androidx.work.ExistingPeriodicWorkPolicy
-import androidx.work.PeriodicWorkRequestBuilder
-import androidx.work.WorkManager
+import androidx.work.*
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import kotlin.concurrent.thread
+
+class MainActivity : Activity() {
+    private lateinit var webView: WebView
+    private lateinit var biometricPrompt: BiometricPrompt
+    private val tokenStore = AgentTokenStore()
+    private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
+    private val collectorExecutor = Executors.newSingleThreadScheduledExecutor()
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        webView = WebView(this)
+        setContentView(webView)
+
+        // 🔒 WebView Security Hardening
+        webView.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            
+            // Security: disable risky features
+            @Suppress("DEPRECATION")
+            allowFileAccessFromFileURLs = false
+            @Suppress("DEPRECATION")
+            allowUniversalAccessFromFileURLs = false
+            allowFileAccess = false
+            allowContentAccess = false
+            databaseEnabled = false
+            @Suppress("DEPRECATION")
+            savePassword = false
+            
+            // Block mixed content
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            
+            // Disable geolocation
+            setGeolocationEnabled(false)
+        }
 
 class MainActivity : AppCompatActivity() {
 
