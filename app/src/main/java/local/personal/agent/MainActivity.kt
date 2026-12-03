@@ -91,26 +91,31 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
-    }
-        webView.settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            databaseEnabled = false
-            allowFileAccess = false
-            allowContentAccess = false
-            allowFileAccessFromFileURLs = false
-            allowUniversalAccessFromFileURLs = false
-            mediaPlaybackRequiresUserGesture = false
-            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-            cacheMode = WebSettings.LOAD_NO_CACHE
-            setSupportZoom(false)
-            builtInZoomControls = false
-            displayZoomControls = false
-            useWideViewPort = true
-            loadWithOverviewMode = true
-            userAgentString = "PersonalAgent/1.0 Android"
-        }
-            settings.allowFileAccess = false
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        val root = FrameLayout(this)
+
+        webView = WebView(this).apply {
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                databaseEnabled = false
+                allowFileAccess = false
+                allowContentAccess = false
+                allowFileAccessFromFileURLs = false
+                allowUniversalAccessFromFileURLs = false
+                mediaPlaybackRequiresUserGesture = false
+                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                cacheMode = WebSettings.LOAD_NO_CACHE
+                setSupportZoom(false)
+                builtInZoomControls = false
+                displayZoomControls = false
+                useWideViewPort = true
+                loadWithOverviewMode = true
+                userAgentString = "PersonalAgent/1.0 Android"
+            }
             webChromeClient = object : WebChromeClient() {
                 override fun onPermissionRequest(request: PermissionRequest) {
                     val isLocal = request.origin?.host == "127.0.0.1" || request.origin?.host == "localhost"
@@ -149,10 +154,8 @@ class MainActivity : AppCompatActivity() {
                     request: WebResourceRequest
                 ): Boolean {
                     val uri = request.url
-                    // Разрешаем внутри WebView строго локальный сервер 127.0.0.1:8000
                     val isLocal = uri.scheme == "http" && uri.host == "127.0.0.1" && uri.port == 8000
                     if (isLocal) return false
-                    // Любые внешние ссылки уходят в системный браузер без доступа к AndroidBridge
                     try {
                         startActivity(Intent(Intent.ACTION_VIEW, uri))
                     } catch (_: Exception) { }
